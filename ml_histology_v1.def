@@ -169,6 +169,9 @@ From: rocker/r-ver:4.6.0
     export TORCH_HOME=/cache/torch
 
 %test
+    # Stop at the first failing check, so the build log points at the real culprit
+    set -e
+
     # Verify installations
     R --version
     rv --version
@@ -177,10 +180,14 @@ From: rocker/r-ver:4.6.0
     python --version
     conda --version
     uv --version
-    uv python find 3.12
+    # /cache/uv is read-only until a host dir is bound there, so give uv a throwaway
+    # cache for this check
+    UV_CACHE_DIR="$(mktemp -d)" uv python find 3.12
     vips --version
     openslide-show-properties --version
-    opj_dump -h > /dev/null
+    # opj_dump -h exits 1 by design, so just check the tool and library are present
+    command -v opj_dump
+    ldconfig -p | grep -q libopenjp2
 
 %help
     This container includes:
