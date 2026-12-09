@@ -1,0 +1,201 @@
+Bootstrap: docker
+From: rocker/r-ver:4.6.0
+
+# Based on kidcancerlab/R_sing_container r4_6_0.def.
+# Additions for 26_ai_hist (whole-slide image analysis with TRIDENT / TIAToolbox):
+#   - uv (Python project manager) plus a uv-managed Python 3.12. TRIDENT needs Python
+#     <3.13 and TIAToolbox needs >=3.12, so 3.12 is the only version that serves both.
+#   - System libraries for WSI reading and image processing: OpenSlide, libvips,
+#     OpenJPEG, and OpenGL/GLib for OpenCV.
+#   - Cache mount points for uv, Hugging Face and torch.hub model weights.
+# Python packages (torch, trident, tiatoolbox, ...) are NOT installed here; each project
+# installs them from its own pyproject.toml + uv.lock into a project .venv.
+# GPU: PyTorch wheels ship their own CUDA runtime, so no CUDA toolkit is needed in the
+# image. Run with `apptainer exec --nv ...` on a GPU node.
+
+%post
+    # Version variables for easy updates
+    RV_VERSION="v0.21.0"
+    QUARTO_VERSION="1.9.37"
+    MINIFORGE_VERSION="26.3.2-2"
+    UV_VERSION="0.13.13"
+    UV_PYTHON_VERSION="3.12"
+
+    # Update and install system dependencies.
+    # 26_ai_hist additions (end of list): libopenslide-dev, openslide-tools, libvips-dev,
+    # libvips-tools, libopenjp2-7-dev, libopenjp2-tools, libgl1, libglib2.0-0t64
+    apt-get update && apt-get install -y --no-install-recommends \
+        curl \
+        wget \
+        ca-certificates \
+        tar \
+        git \
+        emacs \
+        libuv1-dev \
+        libgdal-dev \
+        libgeos-dev \
+        libproj-dev \
+        sqlite3 \
+        libsqlite3-dev \
+        libcairo2-dev \
+        cmake \
+        libnode-dev \
+        libx11-dev \
+        libglpk-dev \
+        libabsl-dev \
+        libfontconfig1-dev \
+        libfreetype6-dev \
+        libfribidi-dev \
+        libharfbuzz-dev \
+        libudunits2-dev \
+        libcurl4-openssl-dev \
+        libxml2-dev \
+        libssl-dev \
+        zlib1g-dev \
+        libbz2-dev \
+        liblzma-dev \
+        patch \
+        libhdf5-openmpi-dev \
+        hdf5-tools \
+        libmagick++-dev \
+        less \
+        parallel \
+        libopenslide-dev \
+        openslide-tools \
+        libvips-dev \
+        libvips-tools \
+        libopenjp2-7-dev \
+        libopenjp2-tools \
+        libgl1 \
+        libglib2.0-0t64
+
+    ####### 1. Install rv
+    # Download the release archive and extract it into /opt
+    wget https://github.com/A2-ai/rv/releases/download/${RV_VERSION}/rv-${RV_VERSION}-x86_64-unknown-linux-gnu.tar.gz
+
+    mkdir -p /opt/rv/${RV_VERSION}
+    tar xzf \
+        rv-${RV_VERSION}-x86_64-unknown-linux-gnu.tar.gz \
+        -C /opt/rv/${RV_VERSION}
+
+    # Link the binary to /usr/local/bin
+    ln -s \
+        /opt/rv/${RV_VERSION}/rv \
+        /usr/local/bin/rv
+
+    # Clean up
+    rm rv-${RV_VERSION}-x86_64-unknown-linux-gnu.tar.gz
+
+    # Define cache location so that we can bind a host directory to it for caching between runs
+    mkdir -p /cache/rv
+
+    ####### 2. Install Quarto
+    # Download, extract to /opt, and create a symlink to make it available in the PATH
+    wget https://github.com/quarto-dev/quarto-cli/releases/download/v${QUARTO_VERSION}/quarto-${QUARTO_VERSION}-linux-amd64.tar.gz
+
+    mkdir -p /opt/quarto/${QUARTO_VERSION}
+    tar xzf \
+        quarto-${QUARTO_VERSION}-linux-amd64.tar.gz \
+        -C /opt/quarto/${QUARTO_VERSION} \
+        --strip-components=1
+
+    # Link the binary to a standard PATH location
+    ln -s \
+        /opt/quarto/${QUARTO_VERSION}/bin/quarto \
+        /usr/local/bin/quarto
+
+    # Symlink explicitly to Quarto's bundled pandoc so it can be used natively
+    ln -s \
+        /opt/quarto/"${QUARTO_VERSION}"/bin/tools/x86_64/pandoc \
+        /usr/local/bin/pandoc
+
+    # Clean up
+    rm quarto-${QUARTO_VERSION}-linux-amd64.tar.gz
+
+    ####### 3. Install Miniforge (includes Python and Conda/Mamba)
+    wget https://github.com/conda-forge/miniforge/releases/download/${MINIFORGE_VERSION}/Miniforge3-${MINIFORGE_VERSION}-Linux-x86_64.sh
+    bash Miniforge3-${MINIFORGE_VERSION}-Linux-x86_64.sh -b -p /opt/miniforge
+    rm Miniforge3-${MINIFORGE_VERSION}-Linux-x86_64.sh
+
+    ####### 4. Install uv and a uv-managed Python
+    wget https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz
+
+    mkdir -p /opt/uv/${UV_VERSION}
+    tar xzf \
+        uv-x86_64-unknown-linux-gnu.tar.gz \
+        -C /opt/uv/${UV_VERSION} \
+        --strip-components=1
+
+    ln -s /opt/uv/${UV_VERSION}/uv /usr/local/bin/uv
+    ln -s /opt/uv/${UV_VERSION}/uvx /usr/local/bin/uvx
+
+    rm uv-x86_64-unknown-linux-gnu.tar.gz
+
+    # Bake Python into the read-only image so projects don't download it at run time.
+    # The same path is set in %environment so uv finds it.
+    export UV_PYTHON_INSTALL_DIR=/opt/uv/python
+    uv python install ${UV_PYTHON_VERSION}
+    chmod -R a+rX /opt/uv
+
+    # Cache mount points; bind host directories here (see %help)
+    mkdir -p /cache/uv /cache/huggingface /cache/torch
+
+    # Clean up APT
+    apt-get clean
+    rm -rf /var/lib/apt/lists/*
+
+    ######## 5. Install languageserver R package
+    R -e 'install.packages("languageserver")'
+
+%environment
+    # Ensure quarto, rv, uv, and conda/python binaries are in the path
+    export LC_ALL=C
+    export PATH=/opt/miniforge/bin:/usr/local/bin:$PATH
+    export RV_CACHE_DIR=/cache/rv
+
+    # uv: use the Python baked into the image, never the Miniforge python on PATH.
+    # Copy rather than hardlink from the cache, because the cache bind and project .venv
+    # are usually on different filesystems.
+    export UV_CACHE_DIR=/cache/uv
+    export UV_PYTHON_INSTALL_DIR=/opt/uv/python
+    export UV_PYTHON_PREFERENCE=only-managed
+    export UV_LINK_MODE=copy
+
+    # Model weights: Hugging Face (TRIDENT patch encoders such as UNI/CONCH) and
+    # torch.hub (TRIDENT segmenters such as GrandQC/HEST). Bind host dirs so weights
+    # persist between runs. HF_TOKEN must come from the host environment, never the image.
+    # TIAToolbox ignores these and always caches in ~/.tiatoolbox.
+    export HF_HOME=/cache/huggingface
+    export TORCH_HOME=/cache/torch
+
+%test
+    # Verify installations
+    R --version
+    rv --version
+    quarto --version
+    pandoc --version
+    python --version
+    conda --version
+    uv --version
+    uv python find 3.12
+    vips --version
+    openslide-show-properties --version
+    opj_dump -h > /dev/null
+
+%help
+    This container includes:
+    - R (rocker/r-ver:4.6.0)
+    - rv (R package manager)
+    - Quarto
+    - Miniforge (Python/Conda/Mamba)
+    - uv with a managed Python 3.12 (use for Python projects: uv sync / uv run)
+    - Whole-slide imaging libraries: OpenSlide, libvips, OpenJPEG, OpenGL/GLib (OpenCV)
+
+    Bind host cache directories so packages and model weights persist, e.g.
+      apptainer exec --nv \
+        --bind /path/to/cache/rv:/cache/rv \
+        --bind /path/to/cache/uv:/cache/uv \
+        --bind /path/to/cache/huggingface:/cache/huggingface \
+        --bind /path/to/cache/torch:/cache/torch \
+        r4_6_0_ai_hist.sif uv run python ...
+    Use --nv on GPU nodes so PyTorch can see the GPU.
